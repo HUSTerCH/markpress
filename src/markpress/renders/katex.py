@@ -7,7 +7,10 @@ from playwright.sync_api import sync_playwright
 from reportlab.platypus import Flowable
 
 from .base import BaseRenderer
-from ..utils.utils import get_katex_path, APP_TMP
+from ..utils.utils import get_katex_path, get_temp_dir, APP_TMP
+
+# CSS 像素(96 DPI) -> PDF Point 的统一换算系数
+PX_TO_PT = 0.75
 
 
 class KatexRenderer(BaseRenderer):
@@ -29,6 +32,7 @@ class KatexRenderer(BaseRenderer):
         self.playwright = None
         self.browser = None
         self.page = None
+        self.svg_page = None
         self._init_browser()
 
     def _init_browser(self):
@@ -201,12 +205,9 @@ class KatexRenderer(BaseRenderer):
             self.page.evaluate("document.getElementById('container').innerHTML = ''")
 
             # 6. 计算 PDF 中的尺寸 (Point)
-            # Playwright 截图受 device_scale_factor 影响
-            # box['width'] 是 CSS 像素，ReportLab 使用 Points (1 CSS px ≈ 0.75 pt)
-            # 但这里我们直接用 box 尺寸即可，因为浏览器默认 96DPI
-            # PDF Point = px * 72 / 96 = px * 0.75
-            width_pt = box['width'] * 0.6
-            height_pt = box['height'] * 0.6
+            # box 尺寸是 CSS 像素（96 DPI），PDF Point = px * 72 / 96
+            width_pt = box['width'] * PX_TO_PT
+            height_pt = box['height'] * PX_TO_PT
 
             return png_bytes, width_pt, height_pt
 
@@ -214,20 +215,26 @@ class KatexRenderer(BaseRenderer):
             print(f"KaTeX Render Error Happens: {e}")
             return None, 0, 0
 
+    def _get_svg_page(self):
+        """SVG 光栅化使用独立页面，避免把 KaTeX 环境页导航走。"""
+        if self.svg_page is None or self.svg_page.is_closed():
+            self.svg_page = self.browser.new_page(device_scale_factor=3)
+        return self.svg_page
+
     def render_svg_url_to_png(self, url: str):
         """
         光栅化：让 Chromium 打开 SVG 链接并截图为 PNG
         """
-        if not self.browser or not self.page:
+        if not self.browser:
             return None, 0, 0
 
         try:
-            # print(f"Rasterizing SVG: {url}")
-            # 直接让浏览器访问这个 SVG 链接或 API
-            self.page.goto(url, wait_until="networkidle")
+            # 使用独立页面，保证 KaTeX 环境页不被导航破坏
+            page = self._get_svg_page()
+            page.goto(url, wait_until="networkidle")
 
             # 定位页面上的 svg 元素 (通常浏览器直接打开 svg 文件，根节点就是 svg)
-            locator = self.page.locator("svg").first
+            locator = page.locator("svg").first
             box = locator.bounding_box()
 
             if not box:
@@ -236,9 +243,9 @@ class KatexRenderer(BaseRenderer):
             # 截图为 PNG 内存流
             png_bytes = locator.screenshot(type="png", omit_background=True)
 
-            # 转换为 ReportLab 的 Point 单位 (1px ≈ 0.75pt)
-            width_pt = box['width'] * 0.75
-            height_pt = box['height'] * 0.75
+            # 转换为 ReportLab 的 Point 单位
+            width_pt = box['width'] * PX_TO_PT
+            height_pt = box['height'] * PX_TO_PT
 
             return png_bytes, width_pt, height_pt
 
@@ -254,9 +261,9 @@ class KatexRenderer(BaseRenderer):
             return None, 0, 0
 
         # 写入临时文件
-        fd, path = tempfile.mkstemp(suffix=".png",dir=APP_TMP)
-        os.write(fd, png_bytes)
-        os.close(fd)
+        fd, path = tempfile.mkstemp(suffix=".png", dir=get_temp_dir())
+        with os.fdopen(fd, "wb") as f:
+            f.write(png_bytes)
 
         return path, w, h
 
@@ -270,6 +277,9 @@ class KatexRenderer(BaseRenderer):
     def close(self):
         print("关闭 KaTeX 渲染引擎...")
         try:
+            if self.svg_page:
+                self.svg_page.close()
+                self.svg_page = None
             if self.browser:
                 self.browser.close()
                 self.browser = None

@@ -9,7 +9,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Image, Paragraph, Spacer, Flowable
 
 from .base import BaseRenderer
-from ..utils.utils import APP_TMP
+from ..utils.utils import get_temp_dir
 
 # # [Global Cache]
 # # Matplotlib 渲染开销极大，必须缓存已渲染的公式
@@ -94,7 +94,7 @@ class FormulaRenderer(BaseRenderer):
         # 保存到临时文件，使用 tempfile 生成唯一路径，且不自动删除 (ReportLab 读取需要文件存在)
         # to do: 在生产环境中，这些临时文件应该在程序结束时清理，或者定期清理 /tmp
         # 已经完成to do
-        fd, path = tempfile.mkstemp(suffix=".png",dir=APP_TMP)
+        fd, path = tempfile.mkstemp(suffix=".png", dir=get_temp_dir())
         os.close(fd)  # 关闭文件描述符，释放给 plt 使用
 
         # 渲染保存，transparent=True 保证背景透明，融合纸张颜色，pad_inches=0.02 留极少量的白边，防止切掉积分号等大符号的边缘

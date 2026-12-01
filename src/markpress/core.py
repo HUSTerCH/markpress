@@ -22,7 +22,23 @@ from .renders.table import TableRenderer
 from .renders.text import TextRenderer
 from .themes import StyleConfig
 from .utils.fonts_manager import resolve_and_register_font
-from .utils.utils import get_font_path, clear_temp_files, APP_TMP
+from .utils.utils import get_font_path, clear_temp_files, local_path_to_uri, APP_TMP
+
+
+class _NullKatexRenderer:
+    """KaTeX/Playwright 不可用时的降级实现：数学回退 matplotlib，SVG 回退文本占位。"""
+
+    def render_image(self, latex: str, is_block: bool = False):
+        return None, 0, 0
+
+    def render_svg_url_to_png(self, url: str):
+        return None, 0, 0
+
+    def render_svg_url_to_file(self, url: str):
+        return None, 0, 0
+
+    def close(self):
+        pass
 
 
 class MarkPressEngine:
@@ -57,8 +73,12 @@ class MarkPressEngine:
         if shared_katex is not None:
             self.katex_renderer = shared_katex
         else:
-            # 原本你初始化 KatexRenderer 的代码
-            self.katex_renderer = KatexRenderer(self.config, self.stylesheet)
+            try:
+                self.katex_renderer = KatexRenderer(self.config, self.stylesheet)
+            except Exception as e:
+                # KaTeX/Playwright 不可用时降级，避免整个转换直接失败
+                print(f"[MarkPress] KaTeX 引擎不可用，数学公式将回退到 matplotlib：{e}")
+                self.katex_renderer = _NullKatexRenderer()
 
         # self.story 是最终输出列表
         # self.context_stack 用于存储嵌套层级的 (list_obj, available_width)
@@ -409,8 +429,16 @@ class MarkPressEngine:
         """添加图片"""
         # 拦截 SVG 和 shields.io
         if '.svg' in image_path.lower() or 'shields.io' in image_path.lower():
-            # 调用浏览器截图
-            png_bytes, w, h = self.katex_renderer.render_svg_url_to_png(image_path)
+            svg_target = image_path
+            lowered = image_path.lower()
+            if '.svg' in lowered and not lowered.startswith(('http://', 'https://', 'file://')):
+                # Playwright 只能打开 URL，本地 SVG 需要转成 file://
+                svg_target = local_path_to_uri(image_path) if os.path.isfile(image_path) else None
+
+            png_bytes, w, h = (
+                self.katex_renderer.render_svg_url_to_png(svg_target)
+                if svg_target else (None, 0, 0)
+            )
             if png_bytes:
                 w, h = self.fit_media_size(
                     w,
@@ -448,25 +476,12 @@ class MarkPressEngine:
         png_bytes, w, h = self.katex_renderer.render_image(latex, is_block=True)
 
         if png_bytes:
-# <<<<<<< fix/batch_test
-#             # 公式截图属于不可拆分 Flowable，必须同时受宽高约束。
-#             w, h = self.fit_media_size(
-#                 w,
-#                 h,
-#                 max_height=self.get_media_max_height(reserve_height=6 * mm),
-#             )
-# =======
-            # 走katex
-            # 限制宽度防止溢出
-            scale = 1
-            if w > self.avail_width:
-                scale = self.avail_width / w
-
-            if h > self.doc.height:
-                scale = min(scale, self.doc.height * 0.9 / h)
-            h *= scale
-            w *= scale
-# >>>>>>> test/batch_test
+            # 走 KaTeX：公式截图属于不可拆分 Flowable，必须同时受宽高约束
+            w, h = self.fit_media_size(
+                w,
+                h,
+                max_height=self.get_media_max_height(reserve_height=6 * mm),
+            )
 
             img = Image(io.BytesIO(png_bytes), width=w, height=h)
             img.hAlign = 'CENTER'

@@ -101,7 +101,9 @@ def convert(
         config = _build_config(theme, page_size, orientation)
 
         try:
-            convert_markdown_file(str(md_path), str(pdf_path), theme=theme, config=config)
+            convert_markdown_file(
+                str(md_path), str(pdf_path), theme=theme, config=config, image_root=tmp
+            )
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"转换失败: {e}")
 

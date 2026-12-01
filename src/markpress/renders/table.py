@@ -53,12 +53,18 @@ class TableRenderer(BaseRenderer):
         header: List[str] = data.get("header", [])
         body: List[List[str]] = data.get("body", [])
         aligns: List[Optional[str]] = data.get("aligns", [])
+        spans = data.get("spans", [])
         avail_width = kwargs.get("avail_width", 160 * mm)
 
         if not header and not body:
             return []
 
-        num_cols = len(header) if header else (len(body[0]) if body else 0)
+        # 列数取表头、数据行与 SPAN 终点的最大值，避免 SPAN 指向不存在的列
+        num_cols = len(header)
+        for row in body:
+            num_cols = max(num_cols, len(row))
+        for _, (col_end, _) in spans:
+            num_cols = max(num_cols, col_end + 1)
         if num_cols == 0:
             return []
 
@@ -73,7 +79,8 @@ class TableRenderer(BaseRenderer):
 
         if header:
             header_row = []
-            for i, cell_text in enumerate(header):
+            for i in range(num_cols):
+                cell_text = header[i] if i < len(header) else ""
                 style = self._cell_style("Table_Header", aligns, i)
                 header_row.append(Paragraph(cell_text or "", style))
             table_data.append(header_row)
@@ -89,12 +96,13 @@ class TableRenderer(BaseRenderer):
         if not table_data:
             return []
 
+        # ReportLab 的 splitInRow 不支持跨行 SPAN，遇到合并单元格时退回按行拆分
         t = Table(
             table_data,
             colWidths=col_widths,
             repeatRows=1 if header else 0,
             splitByRow=1,
-            splitInRow=1,
+            splitInRow=0 if spans else 1,
             longTableOptimize=1,
             hAlign='LEFT',
         )
@@ -131,7 +139,7 @@ class TableRenderer(BaseRenderer):
             style_cmds.append(('BACKGROUND', (0, row_idx), (-1, row_idx), bg))
 
         # 处理单元格合并 (colspan)
-        for (col_start, row_start), (col_end, row_end) in data.get("spans", []):
+        for (col_start, row_start), (col_end, row_end) in spans:
             style_cmds.append(('SPAN', (col_start, row_start), (col_end, row_end)))
 
         t.setStyle(TableStyle(style_cmds))

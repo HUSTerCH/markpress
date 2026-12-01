@@ -41,7 +41,7 @@ class TextRenderer(BaseRenderer):
                 keepWithNext=False
             ))
 
-    def render(self, xml_text: str, align: str = 'left', **kwargs):
+    def render(self, xml_text: str, align: str = None, **kwargs):
         # 清洗并修复 HTML 结构
         clean_text = self._sanitize_html_for_reportlab(xml_text).replace("\n", "")
         img_heights = [float(h) for h in re.findall(r'height="([\d\.]+)"', clean_text)]
@@ -53,38 +53,36 @@ class TextRenderer(BaseRenderer):
         base_style = self.styles["Body_Text"]
         required_leading = max_img_h + 4
 
-        # if required_leading > base_style.leading:
-        #     # 必须 copy 一份样式，否则会修改全局单例，导致后面的普通段落也变得很宽
-        #     final_style = copy.copy(base_style)
-        #     final_style.leading = required_leading
-        #     # 如果公式太高，让它稍微居中一点，可以增加 spaceBefore/After
-        #     # final_style.spaceAfter += 2
-        # if align == 'center':
-        #     final_style.alignment = TA_CENTER
-        # elif align == 'right':
-        #     final_style.alignment = TA_RIGHT
-        # else:
-        #     final_style.alignment = TA_LEFT
+        # align=None 表示沿用主题默认对齐（如 academic 的两端对齐）
+        alignment_map = {
+            'left': TA_LEFT,
+            'center': TA_CENTER,
+            'right': TA_RIGHT,
+            'justify': TA_JUSTIFY,
+        }
+        requested_alignment = alignment_map.get(align) if align else None
 
-        # 判断是否需要派生新样式 (行高变大，或者对齐方式不是默认的左对齐)
-        needs_new_style = (required_leading > base_style.leading) or (align != 'left')
+        # 行高变大，或调用方显式要求了与主题不同的对齐时，才派生新样式
+        needs_new_style = (
+            required_leading > base_style.leading
+            or (
+                requested_alignment is not None
+                and requested_alignment != base_style.alignment
+            )
+        )
 
         if needs_new_style:
-            # 确定对齐的枚举值
-            if align == 'center':
-                alignment_val = TA_CENTER
-            elif align == 'right':
-                alignment_val = TA_RIGHT
-            else:
-                alignment_val = TA_LEFT
-
             # 【核心修复：绝对安全的样式派生】
             # 使用 parent 继承，生成一个拥有独立内存地址的临时样式
             final_style = ParagraphStyle(
                 name=f"DynamicBodyStyle_{id(clean_text)}_{align}",
                 parent=base_style,
-                leading=required_leading if required_leading > base_style.leading else base_style.leading,
-                alignment=alignment_val
+                leading=max(required_leading, base_style.leading),
+                alignment=(
+                    requested_alignment
+                    if requested_alignment is not None
+                    else base_style.alignment
+                ),
             )
         else:
             # 如果什么都不需要改，安全地复用全局单例

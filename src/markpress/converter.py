@@ -6,7 +6,16 @@ import traceback
 import mistune
 from bs4 import BeautifulSoup
 from .core import MarkPressEngine
-from .utils.utils import APP_TMP, get_raw_text, slugify, strip_front_matter, optimize_ast_html_blocks
+from .utils.utils import (
+    conversion_temp_dir,
+    get_raw_text,
+    get_temp_dir,
+    local_path_to_uri,
+    resolve_local_image_path,
+    slugify,
+    strip_front_matter,
+    optimize_ast_html_blocks,
+)
 
 
 def convert_markdown_batch(
@@ -14,6 +23,7 @@ def convert_markdown_batch(
     theme: str = "academic",
     config=None,
     error_log_path: str = "error.log",
+    image_root: str = None,
 ):
     summary = {
         "start_time": time.time(),
@@ -55,13 +65,14 @@ def convert_markdown_batch(
                 ast = markdown(clean_md)
                 optimized_ast = optimize_ast_html_blocks(ast)
 
-                writer = MarkPressEngine(output_path, theme, config=config, shared_katex=shared_katex)
+                with conversion_temp_dir():
+                    writer = MarkPressEngine(output_path, theme, config=config, shared_katex=shared_katex)
 
-                if shared_katex is None:
-                    shared_katex = getattr(writer, 'katex_renderer', None)
+                    if shared_katex is None:
+                        shared_katex = getattr(writer, 'katex_renderer', None)
 
-                _render_ast(writer, optimized_ast, base_dir)
-                writer.save_pdf()
+                    _render_ast(writer, optimized_ast, base_dir, image_root=image_root)
+                    writer.save_pdf()
                 summary["succeeded"] += 1
 
             except Exception as e:
@@ -103,10 +114,11 @@ def convert_markdown_batch(
     return summary
 
 
-def convert_markdown_file(input_path: str, output_path: str, theme: str = "academic", config=None):
+def convert_markdown_file(input_path: str, output_path: str, theme: str = "academic", config=None, image_root=None):
     """
     读取 Markdown 文件，解析为 AST，驱动 Writer 生成 PDF。
     config 为可选的 StyleConfig 对象，若传入则忽略 theme 参数直接使用该配置。
+    image_root 不为空时，本地图片只允许从该目录读取（Web 上传场景防止读取任意本地文件）。
     """
     print(f"开始处理Markdown文件：{input_path}")
     with open(input_path, "r", encoding="utf-8") as f:
@@ -141,20 +153,18 @@ def convert_markdown_file(input_path: str, output_path: str, theme: str = "acade
     ast = markdown(clean_md)
     optimized_ast = optimize_ast_html_blocks(ast)
 
-    # 初始化 PDF 引擎
-    writer = MarkPressEngine(output_path, theme, config=config)
-
-    # 遍历 AST 并渲染
-    # _render_ast(writer, ast, base_dir)
-    _render_ast(writer, optimized_ast, base_dir)
-
-    # 保存并关闭katex引擎
-    writer.save_pdf()
-    writer.close_katex_render()
+    # 每次转换使用独立临时目录，并在 finally 中关闭浏览器，异常时也不泄漏
+    with conversion_temp_dir():
+        writer = MarkPressEngine(output_path, theme, config=config)
+        try:
+            _render_ast(writer, optimized_ast, base_dir, image_root=image_root)
+            writer.save_pdf()
+        finally:
+            writer.close_katex_render()
     print("Done.")
 
 
-def _render_ast(writer: MarkPressEngine, tokens: list, base_dir: str = "."):
+def _render_ast(writer: MarkPressEngine, tokens: list, base_dir: str = ".", image_root: str = None):
     """
     AST 遍历调度器 (Block Level)
     :param writer: PDF 引擎
@@ -174,25 +184,15 @@ def _render_ast(writer: MarkPressEngine, tokens: list, base_dir: str = "."):
             anchor_id = slugify(raw_text)
 
             # 2. 渲染带样式的 XML 内容
-            xml_text = _render_inline(writer, children, base_dir)
+            xml_text = _render_inline(writer, children, base_dir, image_root)
 
-            # 3. [核心修复]：包裹锚点标签
-            # 使用 <a name="..."> 整个包裹住标题文本
-            # 这样既注册了书签目的地，又避免了产生空的 <a></a> 导致 CJK 换行崩溃
-# <<<<<<< fix/batch_test
-#             text_with_anchor = f'<a name="{anchor_id}"/>{xml_text}' if anchor_id else xml_text
+            # 3. 锚点：slug 非空时生成；空标题不产出 flowable
+            # 使用自闭合 <a name="..."/> 注册书签目的地，避免空 <a></a> 触发 CJK 换行崩溃
+            if anchor_id:
+                xml_text = f'<a name="{anchor_id}"/>{xml_text}'
 
-#             if text_with_anchor.strip():
-#                 writer.add_heading(text_with_anchor, level=level)
-#             # text = _render_inline(writer, children)
-#             # writer.add_heading(text, level=level)
-# =======
-            if anchor_id and anchor_id != "":
-                text_with_anchor = f'<a name="{anchor_id}"/>{xml_text}'
-                writer.add_heading(text_with_anchor, level=level)
-            else:
+            if xml_text.strip():
                 writer.add_heading(xml_text, level=level)
-# >>>>>>> test/batch_test
 
         # 段落 (Paragraph)
         elif t_type == 'paragraph':
@@ -209,12 +209,19 @@ def _render_ast(writer: MarkPressEngine, tokens: list, base_dir: str = "."):
                 img_attrs = children[0].get('attrs', {})
                 img_url = img_attrs.get('url', '')
                 img_alt = img_attrs.get('alt', '')
-                # 处理相对路径
-                if not os.path.isabs(img_url) and not img_url.startswith(('http://', 'https://')):
-                    img_url = os.path.join(base_dir, img_url)
+                if not img_url.lower().startswith(('http://', 'https://')):
+                    resolved = resolve_local_image_path(img_url, base_dir, image_root)
+                    if resolved:
+                        img_url = resolved
+                    elif image_root is not None:
+                        print(f"[Warn] 跳过 {image_root} 之外的本地图片: {img_url}")
+                        continue
+                    elif not os.path.isabs(img_url):
+                        # CLI 模式保留原行为，让 ImageRenderer 输出缺失提示
+                        img_url = os.path.join(base_dir, img_url)
                 writer.add_image(img_url, img_alt)
             else:
-                text = _render_inline(writer, children, base_dir)
+                text = _render_inline(writer, children, base_dir, image_root)
                 # 过滤掉空段落
                 if text.strip():
                     writer.add_text(text)
@@ -229,17 +236,12 @@ def _render_ast(writer: MarkPressEngine, tokens: list, base_dir: str = "."):
         elif t_type == 'list':
             ordered = attrs.get('ordered', False)
             start_index = attrs.get('start', 1)
-# <<<<<<< fix/batch_test
-            list_items = _parse_list_items(writer, children, base_dir)
-            writer.add_list(list_items, is_ordered=ordered,start_index=start_index)
-# =======
-#             list_items = _parse_list_items(writer, children)
-#             writer.add_list(list_items, is_ordered=ordered, start_index=start_index)
-# >>>>>>> test/batch_test
+            list_items = _parse_list_items(writer, children, base_dir, image_root)
+            writer.add_list(list_items, is_ordered=ordered, start_index=start_index)
 
         # 表格 (Table)
         elif t_type == 'table':
-            table_data = _parse_table(writer, children, attrs, base_dir)
+            table_data = _parse_table(writer, children, attrs, base_dir, image_root)
             if table_data:
                 writer.add_table(table_data)
 
@@ -252,7 +254,7 @@ def _render_ast(writer: MarkPressEngine, tokens: list, base_dir: str = "."):
             # 压栈，告诉 Writer 进入引用模式 (增加缩进/改变样式)
             writer.start_quote()
             # 递归：把子元素（可能是 paragraph，也可能是更深层的 block_quote）再次扔给 _render_ast 处理
-            _render_ast(writer, children, base_dir)
+            _render_ast(writer, children, base_dir, image_root)
             # 弹栈：告诉 Writer 退出引用模式
             writer.end_quote()
         # 行间公式 (Block math)
@@ -264,10 +266,10 @@ def _render_ast(writer: MarkPressEngine, tokens: list, base_dir: str = "."):
             # raw_html_spilt = raw_html.split("</div>\n<div")
             # for raw_part in raw_html_spilt:
             # if raw_html.strip() != "":
-            _parse_block_html(writer, raw_html.strip(), base_dir)
+            _parse_block_html(writer, raw_html.strip(), base_dir, image_root)
 
 
-def _render_inline(writer: MarkPressEngine, tokens: list, base_dir: str = ".") -> str:
+def _render_inline(writer: MarkPressEngine, tokens: list, base_dir: str = ".", image_root: str = None) -> str:
     """
     将 Inline Tokens (Text, Strong, Link, Image) 转换为
     ReportLab 支持的 XML 字符串 (例如 <b>Text</b>)
@@ -288,10 +290,10 @@ def _render_inline(writer: MarkPressEngine, tokens: list, base_dir: str = ".") -
             result.append(tok.get('raw', ''))
         # 加粗字体
         elif t_type == 'strong':
-            result.append(f"<b>{_render_inline(writer, tok.get('children'), base_dir)}</b>")
+            result.append(f"<b>{_render_inline(writer, tok.get('children'), base_dir, image_root)}</b>")
         # 斜体字体，需要有斜体字体支持
         elif t_type == 'emphasis':
-            result.append(f"<i>{_render_inline(writer, tok.get('children'), base_dir)}</i>")
+            result.append(f"<i>{_render_inline(writer, tok.get('children'), base_dir, image_root)}</i>")
         # 行内代码块，就是被``包裹的文字
         elif t_type == 'codespan':
             code = tok.get('raw', '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
@@ -306,9 +308,9 @@ def _render_inline(writer: MarkPressEngine, tokens: list, base_dir: str = ".") -
                     inline_max_w, inline_max_h = writer.get_inline_media_limits()
                     w, h = writer.fit_media_size(w, h, max_width=inline_max_w, max_height=inline_max_h)
                     # 走katex
-                    fd, path = tempfile.mkstemp(suffix=".png", dir=APP_TMP)
-                    os.write(fd, png_bytes)
-                    os.close(fd)
+                    fd, path = tempfile.mkstemp(suffix=".png", dir=get_temp_dir())
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(png_bytes)
                     # 计算下沉 (valign)
                     # KaTeX 的图片通常重心居中，行内公式需要下沉约 1/3 高度
                     valign = f"-{h * 0.3}"
@@ -321,7 +323,7 @@ def _render_inline(writer: MarkPressEngine, tokens: list, base_dir: str = ".") -
             result.append(xml_img)
         # 链接
         elif t_type == 'link':
-            text = _render_inline(writer, tok.get('children'), base_dir)
+            text = _render_inline(writer, tok.get('children'), base_dir, image_root)
             href = tok.get('attrs', {}).get('url', '')
             result.append(f'<a href="{href}" color="blue">{text}</a>')
         # 行内图片（如徽章、小图标等嵌在段落/链接里的图片）
@@ -331,8 +333,16 @@ def _render_inline(writer: MarkPressEngine, tokens: list, base_dir: str = ".") -
             alt = img_attrs.get('alt', 'Image')
 
             if '.svg' in src.lower() or 'shields.io' in src.lower():
-                # SVG 徽章：通过浏览器光栅化
-                img_path, w, h = writer.rasterize_svg(src)
+                # SVG 徽章：远程 URL 直接光栅化；本地 SVG 先做路径校验/解析
+                svg_target = src
+                if not src.lower().startswith(('http://', 'https://', 'file://')):
+                    resolved = resolve_local_image_path(src, base_dir, image_root)
+                    svg_target = local_path_to_uri(resolved) if resolved else None
+                    if svg_target is None and image_root is not None:
+                        print(f"[Warn] 跳过 {image_root} 之外的本地 SVG: {src}")
+                img_path, w, h = (
+                    writer.rasterize_svg(svg_target) if svg_target else (None, 0, 0)
+                )
                 if img_path:
                     inline_max_w, inline_max_h = writer.get_inline_media_limits()
                     w, h = writer.fit_media_size(w, h, max_width=inline_max_w, max_height=inline_max_h)
@@ -357,9 +367,9 @@ def _render_inline(writer: MarkPressEngine, tokens: list, base_dir: str = ".") -
                 else:
                     result.append(f'[{alt}]')
             else:
-                # 本地图片：拼接 base_dir 解析
-                local_path = os.path.join(base_dir, src) if src else ""
-                if local_path and os.path.exists(local_path):
+                # 本地图片：URL 解码 + 路径解析（Web 模式限制在 image_root 内）
+                local_path = resolve_local_image_path(src, base_dir, image_root)
+                if local_path:
                     from reportlab.platypus import Image as RLImage
                     try:
                         tmp_img = RLImage(local_path)
@@ -382,7 +392,7 @@ def _render_inline(writer: MarkPressEngine, tokens: list, base_dir: str = ".") -
     return "".join(result)
 
 
-def _parse_list_items(writer, tokens, base_dir: str = ".") -> list:
+def _parse_list_items(writer, tokens, base_dir: str = ".", image_root: str = None) -> list:
     """
     解析列表的item
     将 mistune 的 list_item tokens 转换为 ['Item', ['SubItem'], 'Item'] 格式
@@ -402,11 +412,11 @@ def _parse_list_items(writer, tokens, base_dir: str = ".") -> list:
                     continue
                 # 嵌套列表，递归解析
                 if child['type'] == 'list':
-                    sub_list = _parse_list_items(writer, child['children'], base_dir)
+                    sub_list = _parse_list_items(writer, child['children'], base_dir, image_root)
                 else:
                     # 文本节点 (paragraph 或 text)，使用 _render_inline 获取 XML 文本
                     if 'children' in child:
-                        current_text += _render_inline(writer, child['children'], base_dir)
+                        current_text += _render_inline(writer, child['children'], base_dir, image_root)
                     elif 'raw' in child:
                         current_text += child['raw']
 
@@ -420,7 +430,7 @@ def _parse_list_items(writer, tokens, base_dir: str = ".") -> list:
     return result
 
 
-def _parse_table(writer: MarkPressEngine, table_children: list, table_attrs: dict = None, base_dir: str = ".") -> dict:
+def _parse_table(writer: MarkPressEngine, table_children: list, table_attrs: dict = None, base_dir: str = ".", image_root: str = None) -> dict:
     """
     解析 mistune 表格 AST，返回 {'header': [...], 'body': [[...], ...], 'aligns': [...]}
     """
@@ -433,18 +443,18 @@ def _parse_table(writer: MarkPressEngine, table_children: list, table_attrs: dic
         if sec_type == 'table_head':
             for child in section.get('children', []):
                 if child.get('type') == 'table_cell':
-                    header.append(_render_inline(writer, child.get('children', []), base_dir))
+                    header.append(_render_inline(writer, child.get('children', []), base_dir, image_root))
                     aligns.append(child.get('attrs', {}).get('align'))
                 elif child.get('type') == 'table_row':
                     for cell in child.get('children', []):
-                        header.append(_render_inline(writer, cell.get('children', []), base_dir))
+                        header.append(_render_inline(writer, cell.get('children', []), base_dir, image_root))
                         aligns.append(cell.get('attrs', {}).get('align'))
 
         elif sec_type == 'table_body':
             for row in section.get('children', []):
                 current_row = []
                 for cell in row.get('children', []):
-                    current_row.append(_render_inline(writer, cell.get('children', []), base_dir))
+                    current_row.append(_render_inline(writer, cell.get('children', []), base_dir, image_root))
                 body.append(current_row)
 
     if not header and not body:
@@ -556,37 +566,58 @@ def _parse_html_table(writer, table_tag) -> dict:
     thead = table_tag.find('thead')
     tbody = table_tag.find('tbody')
 
-    # 解析表头
+    def _safe_colspan(cell) -> int:
+        try:
+            return max(1, int(cell.get('colspan', 1)))
+        except (TypeError, ValueError):
+            return 1
+
+    def _append_header_cell(cell, header_col: int):
+        text = cell.get_text(strip=True)
+        text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        style = cell.get('style', '')
+        if 'text-align:center' in style or 'text-align: center' in style:
+            alignment = 'center'
+        elif 'text-align:right' in style or 'text-align: right' in style:
+            alignment = 'right'
+        else:
+            alignment = 'left'
+        text_color = _extract_css_text_color(style)
+        if text_color:
+            text = f'<font color="{text_color}">{text}</font>'
+
+        colspan = _safe_colspan(cell)
+        header.append(text)
+        for _ in range(colspan - 1):
+            header.append('')
+        for _ in range(colspan):
+            aligns.append(alignment)
+        if colspan > 1:
+            spans.append(((header_col, 0), (header_col + colspan - 1, 0)))
+        return header_col + colspan
+
+    # 解析表头（保留 colspan 占位并登记 SPAN）
     if thead:
         first_row = thead.find('tr')
         if first_row:
+            header_col = 0
             for cell in first_row.find_all(['th', 'td']):
-                text = cell.get_text(strip=True)
-                text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-                style = cell.get('style', '')
-                if 'text-align:center' in style or 'text-align: center' in style:
-                    aligns.append('center')
-                elif 'text-align:right' in style or 'text-align: right' in style:
-                    aligns.append('right')
-                else:
-                    aligns.append('left')
-                text_color = _extract_css_text_color(style)
-                if text_color:
-                    text = f'<font color="{text_color}">{text}</font>'
-                header.append(text)
+                header_col = _append_header_cell(cell, header_col)
 
     num_cols = len(header) if header else 0
 
-    # 解析数据行
-    rows_src = tbody.find_all('tr') if tbody else table_tag.find_all('tr')
+    # 解析数据行（无 tbody 时排除 thead 中的行，避免表头被当作数据行重复渲染）
+    if tbody:
+        rows_src = tbody.find_all('tr')
+    else:
+        rows_src = [tr for tr in table_tag.find_all('tr') if tr.find_parent('thead') is None]
     # 若无 thead，取第一行 <th> 作为表头
     if not thead and rows_src:
         first = rows_src[0]
         if first.find('th'):
+            header_col = 0
             for th in first.find_all('th'):
-                text = th.get_text(strip=True).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-                header.append(text)
-                aligns.append('left')
+                header_col = _append_header_cell(th, header_col)
             num_cols = len(header)
             rows_src = rows_src[1:]
 
@@ -602,7 +633,7 @@ def _parse_html_table(writer, table_tag) -> dict:
         for cell in cells_tags:
             text = cell.get_text(strip=True)
             text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-            colspan = int(cell.get('colspan', 1))
+            colspan = _safe_colspan(cell)
 
             style = cell.get('style', '')
             if 'font-weight:600' in style or 'font-weight: 600' in style or 'font-weight:bold' in style:
@@ -621,14 +652,22 @@ def _parse_html_table(writer, table_tag) -> dict:
                 spans.append(((col_pos, data_row_idx), (col_pos + colspan - 1, data_row_idx)))
             col_pos += colspan
 
-        # 补齐列数
+        # 补齐列数：行宽取所有行与表头的最大值，避免 SPAN 指向不存在的列
         if num_cols == 0 and row_data:
             num_cols = len(row_data)
+        num_cols = max(num_cols, len(row_data))
         while len(row_data) < num_cols:
             row_data.append('')
-        body.append(row_data[:num_cols] if num_cols > 0 else row_data)
+        body.append(row_data)
         if row_bg:
             row_backgrounds[data_row_idx] = row_bg
+
+    if header:
+        while len(header) < num_cols:
+            header.append('')
+    for row in body:
+        while len(row) < num_cols:
+            row.append('')
 
     if not header and not body:
         return {}
@@ -641,7 +680,7 @@ def _parse_html_table(writer, table_tag) -> dict:
     return result
 
 
-def _parse_block_html(writer, raw_html: str, base_dir: str = "."):
+def _parse_block_html(writer, raw_html: str, base_dir: str = ".", image_root: str = None):
     # 1. 剔除注释
     html = re.sub(r'', '', raw_html, flags=re.DOTALL)
     if not html.strip():
@@ -685,7 +724,13 @@ def _parse_block_html(writer, raw_html: str, base_dir: str = "."):
         alt = img.get('alt', '')
 
         if '.svg' in src.lower() or 'shields.io' in src.lower():
-            img_path, w, h = writer.rasterize_svg(src)
+            svg_target = src
+            if not src.lower().startswith(('http://', 'https://', 'file://')):
+                resolved = resolve_local_image_path(src, base_dir, image_root)
+                svg_target = local_path_to_uri(resolved) if resolved else None
+            img_path, w, h = (
+                writer.rasterize_svg(svg_target) if svg_target else (None, 0, 0)
+            )
             if img_path:
                 new_img = soup.new_tag('img', src=img_path, width=str(w), height=str(h), valign="-5")
                 if img.find_parent('a'):
@@ -699,9 +744,18 @@ def _parse_block_html(writer, raw_html: str, base_dir: str = "."):
                 new_tag.string = f"[{alt}]"
                 img.replace_with(new_tag)
         else:
-            # 对非网络、非绝对路径的本地图片拼接 base_dir
-            if src and not os.path.isabs(src) and not src.startswith(('http://', 'https://')):
-                src = os.path.join(base_dir, src)
+            if src and not src.lower().startswith(('http://', 'https://')):
+                resolved = resolve_local_image_path(src, base_dir, image_root)
+                if resolved:
+                    src = resolved
+                elif image_root is not None:
+                    new_tag = soup.new_tag('font', color='#666666')
+                    new_tag.string = f"[{alt}]"
+                    img.replace_with(new_tag)
+                    continue
+                elif not os.path.isabs(src):
+                    # CLI 模式保留原行为，让 ImageRenderer 输出缺失提示
+                    src = os.path.join(base_dir, src)
             marker = f"__IMG_{len(valid_images)}__"
             valid_images[marker] = (src, alt)
             img.replace_with(marker)

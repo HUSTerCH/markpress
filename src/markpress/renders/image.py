@@ -8,7 +8,7 @@ from reportlab.lib.styles import ParagraphStyle
 import tempfile
 import urllib.request
 from PIL import Image as PILImage
-from ..utils.utils import APP_TMP
+from ..utils.utils import get_temp_dir
 
 # 本地文档转换工具，允许加载高分辨率图片
 PILImage.MAX_IMAGE_PIXELS = None
@@ -97,9 +97,9 @@ class ImageRenderer(BaseRenderer):
                 data = resp.read()
             # 从 URL 提取扩展名，默认 .png
             suffix = os.path.splitext(url.split('?')[0])[-1] or '.png'
-            fd, path = tempfile.mkstemp(suffix=suffix, dir=APP_TMP)
-            os.write(fd, data)
-            os.close(fd)
+            fd, path = tempfile.mkstemp(suffix=suffix, dir=get_temp_dir())
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
             return path
         except Exception as e:
             print(f"[Warn] 下载图片失败 {url}: {e}")

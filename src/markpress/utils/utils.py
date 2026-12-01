@@ -1,12 +1,80 @@
+import contextvars
 import importlib.resources
 import os
+import pathlib
 import re
+import shutil
 import tempfile
 from contextlib import contextmanager
+from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup, Tag, Comment
 
 APP_TMP = os.path.join(tempfile.gettempdir(), "markpress")
+
+# 每次转换使用独立临时目录（Web 并发请求 / 批量任务互不干扰）
+_TEMP_DIR = contextvars.ContextVar("markpress_temp_dir", default=None)
+
+
+def get_temp_dir() -> str:
+    """当前转换的临时目录；不在转换上下文中时回退到全局 APP_TMP。"""
+    return _TEMP_DIR.get() or APP_TMP
+
+
+@contextmanager
+def conversion_temp_dir(prefix: str = "markpress_conv_"):
+    """为一次转换创建独立临时目录，结束后整体删除。"""
+    os.makedirs(APP_TMP, exist_ok=True)
+    path = tempfile.mkdtemp(prefix=prefix, dir=APP_TMP)
+    token = _TEMP_DIR.set(path)
+    try:
+        yield path
+    finally:
+        _TEMP_DIR.reset(token)
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def local_path_to_uri(path: str) -> str:
+    """把本地文件路径转成 file:// URI（供 Playwright 打开本地 SVG）。"""
+    return pathlib.Path(path).resolve().as_uri()
+
+
+def resolve_local_image_path(src: str, base_dir: str, image_root: str = None):
+    """
+    将 Markdown 中的本地图片引用解析为实际文件路径。
+
+    - 去掉 query/fragment 并做 URL 解码（支持 %20 等）
+    - 相对路径基于 base_dir 解析，绝对路径原样使用
+    - image_root 不为空时，只允许 image_root 内的文件（Web 上传场景防止读取任意本地文件）
+
+    返回存在的文件路径；无法解析或文件不存在时返回 None。
+    """
+    if not src:
+        return None
+
+    raw = src.strip()
+    if raw.lower().startswith("file://"):
+        candidate = unquote(urlparse(raw).path)
+    else:
+        raw = raw.split("#", 1)[0].split("?", 1)[0]
+        raw = unquote(raw)
+        if not raw:
+            return None
+        candidate = raw if os.path.isabs(raw) else os.path.join(base_dir, raw)
+
+    # realpath 解析符号链接，防止通过目录内符号链接逃逸出 image_root
+    candidate = os.path.realpath(os.path.abspath(os.path.expanduser(candidate)))
+
+    if image_root is not None:
+        root = os.path.realpath(os.path.abspath(os.path.expanduser(image_root)))
+        try:
+            if os.path.commonpath([candidate, root]) != root:
+                return None
+        except ValueError:
+            return None
+
+    return candidate if os.path.isfile(candidate) else None
+
 
 @contextmanager
 def get_font_path(filename: str):
@@ -48,12 +116,18 @@ def get_twemoji_path():
 
 
 def clear_temp_files():
-    print(f"清理临时文件夹：{APP_TMP}")
-    for f in os.listdir(APP_TMP):
+    """只清理当前转换临时目录中的 tmp*.png，避免删除其他并发转换的文件。"""
+    target = get_temp_dir()
+    print(f"清理临时文件夹：{target}")
+    try:
+        entries = os.listdir(target)
+    except FileNotFoundError:
+        return
+    for f in entries:
         if f.startswith("tmp") and f.endswith(".png"):
             try:
-                os.remove(os.path.join(APP_TMP, f))
-            except:
+                os.remove(os.path.join(target, f))
+            except OSError:
                 pass
 
 
