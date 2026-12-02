@@ -83,8 +83,18 @@ class ScriptRenderingTests(unittest.TestCase):
             "NotoSansHebrew",
             "NotoSansDevanagari",
             "NotoSansThai",
+            "NotoSansCherokee",
+            "NotoSansCanadianAboriginal",
+            "NotoSansTibetan",
+            "NotoSansOldSouthArabian",
         ):
             self.assertIn(name, pdfmetrics.getRegisteredFontNames())
+
+    def test_historic_scripts_detected(self):
+        self.assertEqual(detect_script("𐩲𐩵𐩬"), "NotoSansOldSouthArabian")
+        self.assertEqual(detect_script("ᏣᎳᎩ"), "NotoSansCherokee")
+        self.assertEqual(detect_script("ᐃᓄᒃᑎᑐᑦ"), "NotoSansCanadianAboriginal")
+        self.assertEqual(detect_script("ཀ"), "NotoSansTibetan")
 
 
 if __name__ == "__main__":

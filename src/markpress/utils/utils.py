@@ -169,6 +169,14 @@ SCRIPT_FONT_MAP = (
     ("NotoSansMyanmar", re.compile(r'[\u1000-\u109f\uaa60-\uaa7f]')),
     ("NotoSansKhmer", re.compile(r'[\u1780-\u17ff\u19e0-\u19ff]')),
     ("NotoSansTibetan", re.compile(r'[\u0f00-\u0fff]')),
+    ("NotoSansSamaritan", re.compile(r'[\u0800-\u083f]')),
+    ("NotoSansMandaic", re.compile(r'[\u0840-\u085f]')),
+    ("NotoSansOldSouthArabian", re.compile(r'[\U00010a60-\U00010a7f]')),
+    ("NotoSansOldNorthArabian", re.compile(r'[\U00010a80-\U00010a9f]')),
+    ("NotoSansPhoenician", re.compile(r'[\U00010900-\U0001091f]')),
+    ("NotoSansImperialAramaic", re.compile(r'[\U00010840-\U0001085f]')),
+    ("NotoSansOldTurkic", re.compile(r'[\U00010c00-\U00010c4f]')),
+    ("NotoSansSoraSompeng", re.compile(r'[\U000110d0-\U000110ff]')),
 )
 _RTL_RE = re.compile(r'[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]')
 
