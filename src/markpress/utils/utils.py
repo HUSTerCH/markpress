@@ -177,6 +177,17 @@ SCRIPT_FONT_MAP = (
     ("NotoSansImperialAramaic", re.compile(r'[\U00010840-\U0001085f]')),
     ("NotoSansOldTurkic", re.compile(r'[\U00010c00-\U00010c4f]')),
     ("NotoSansSoraSompeng", re.compile(r'[\U000110d0-\U000110ff]')),
+    ("NotoSansThaana", re.compile(r'[\u0780-\u07bf]')),
+    ("NotoSansSyriac", re.compile(r'[\u0700-\u074f\u0860-\u086f]')),
+    ("NotoSansBuginese", re.compile(r'[\u1a00-\u1a1f]')),
+    ("NotoSansAdlam", re.compile(r'[\U0001e900-\U0001e95f]')),
+    ("NotoSansBalinese", re.compile(r'[\u1b00-\u1b7f]')),
+    ("NotoSansBatak", re.compile(r'[\u1bc0-\u1bff]')),
+    ("NotoSansGlagolitic", re.compile(r'[\u2c00-\u2c5f]')),
+    ("NotoSansMongolian", re.compile(r'[\u1800-\u18af]')),
+    ("NotoSansTifinagh", re.compile(r'[\u2d30-\u2d7f]')),
+    ("NotoSansKaithi", re.compile(r'[\U00011080-\U000110cf]')),
+    ("NotoSansKR", re.compile(r'[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]')),
 )
 _RTL_RE = re.compile(r'[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]')
 
