@@ -13,3 +13,4 @@ build/
 .cursor/
 .claude/
 AGENTS.md
+uv.lock
