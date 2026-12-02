@@ -229,7 +229,7 @@ class CodeStyle:
         d = _as_mapping(d, path)
 
         # 解析 highlight_colors，默认为空字典以防万一
-        raw_colors = _get(d, "highlight_colors", path, default={})
+        raw_colors = _get(d, "highlight_colors", path, default={}, required=False)
         if not isinstance(raw_colors, Mapping):
             raise TypeError(f"{path}.highlight_colors must be a dict")
 
@@ -239,11 +239,11 @@ class CodeStyle:
             validated_colors[k] = _as_color_hex(v, f"{path}.highlight_colors.{k}")
 
         return CodeStyle(
-            style_name=_as_str(_get(d, "style_name", path), f"{path}.style_name"),
+            style_name=_as_str(_get(d, "style_name", path, default="default", required=False), f"{path}.style_name"),
             font_size=_as_float(_get(d, "font_size", path), f"{path}.font_size"),
             background_color=_as_color_hex(_get(d, "background_color", path), f"{path}.background_color"),
             border_color=_as_color_hex(_get(d, "border_color", path), f"{path}.border_color"),
-            show_line_numbers=_as_bool(_get(d, "show_line_numbers", path), f"{path}.show_line_numbers"),
+            show_line_numbers=_as_bool(_get(d, "show_line_numbers", path, default=False, required=False), f"{path}.show_line_numbers"),
             highlight_colors=validated_colors  # [NEW]
         )
 
@@ -280,7 +280,7 @@ class QuoteStyle:
             border_color=_as_color_hex(_get(d, "border_color", path), f"{path}.border_color"),
             border_width=_as_float(_get(d, "border_width", path), f"{path}.border_width"),
             left_indent=_as_float(_get(d, "left_indent", path), f"{path}.left_indent"),
-            text_color=_as_color_hex(_get(d, "text_color", path, default="#666666"), f"{path}.text_color"),
+            text_color=_as_color_hex(_get(d, "text_color", path, default="#666666", required=False), f"{path}.text_color"),
         )
 
 @dataclass(frozen=True)

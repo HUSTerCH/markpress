@@ -6,6 +6,7 @@ import emoji
 from bs4 import BeautifulSoup
 from reportlab.platypus import ListFlowable, ListItem
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_JUSTIFY, TA_LEFT, TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle
 
 from .base import BaseRenderer
@@ -13,6 +14,11 @@ from ..inherited.SafeCJKParagraph import SafeCJKParagraph
 from ..inherited.SmartInlineImgParagraph import SmartInlineImgParagraph
 from ..utils.utils import (
     MAX_INLINE_IMG_PT,
+    contains_cjk,
+    contains_rtl,
+    needs_shaping,
+    detect_script,
+    shape_mixed_text,
     replace_to_local_twemoji,
     scale_oversized_inline_imgs,
     strip_invalid_reportlab_img_tags,
@@ -141,13 +147,32 @@ class ListRenderer(BaseRenderer):
 
             # 给公式图上下留出 4pt 的呼吸空间
             required_leading = max_img_h + 2
-            if required_leading > base_style.leading:
-                extra_space_before = required_leading - base_style.leading
+            has_inline_media = "<img" in raw_text
+            # 与正文同理：JUSTIFY + 行内图片会把内容挤出页面，改为左对齐
+            effective_alignment = base_style.alignment
+            if effective_alignment == TA_JUSTIFY and (
+                has_inline_media or "<a" in raw_text or not contains_cjk(raw_text)
+            ):
+                effective_alignment = TA_LEFT
+            if required_leading > base_style.leading or effective_alignment != base_style.alignment:
+                extra_space_before = max(0, required_leading - base_style.leading)
                 final_style = ParagraphStyle(
                     name=f"List_Body_Dynamic_{id(raw_text)}",
                     parent=base_style,
-                    leading=required_leading,
+                    leading=max(required_leading, base_style.leading),
                     spaceBefore=base_style.spaceBefore + extra_space_before,
+                    alignment=effective_alignment,
+                )
+
+            # 复杂脚本：整段 bidi + 阿拉伯整形 + 按片段切换字体
+            script = detect_script(raw_text)
+            rtl = contains_rtl(raw_text)
+            if needs_shaping(raw_text):
+                raw_text = shape_mixed_text(raw_text)
+                final_style = ParagraphStyle(
+                    name=f"List_Script_{script or 'rtl'}_{id(raw_text)}",
+                    parent=final_style,
+                    alignment=TA_RIGHT if rtl else final_style.alignment,
                 )
 
             # 内容 (带图时改走更稳的 SmartInlineImgParagraph)

@@ -10,6 +10,11 @@ from reportlab.platypus import Paragraph
 from .base import BaseRenderer
 from ..inherited.SmartInlineImgParagraph import SmartInlineImgParagraph
 from ..utils.utils import (
+    contains_cjk,
+    contains_rtl,
+    needs_shaping,
+    detect_script,
+    shape_mixed_text,
     replace_to_local_twemoji,
     strip_invalid_reportlab_img_tags,
     scale_oversized_inline_imgs,
@@ -53,6 +58,17 @@ class TextRenderer(BaseRenderer):
         base_style = self.styles["Body_Text"]
         required_leading = max_img_h + 4
 
+        # 复杂脚本：整段 bidi + 阿拉伯整形 + 按片段切换字体（中英片段保持主字体）
+        script = detect_script(clean_text)
+        rtl = contains_rtl(clean_text)
+        if needs_shaping(clean_text):
+            clean_text = shape_mixed_text(clean_text)
+            base_style = ParagraphStyle(
+                name=f"ScriptBody_{script or 'rtl'}_{id(clean_text)}",
+                parent=base_style,
+                alignment=TA_RIGHT if rtl else base_style.alignment,
+            )
+
         # align=None 表示沿用主题默认对齐（如 academic 的两端对齐）
         alignment_map = {
             'left': TA_LEFT,
@@ -62,13 +78,22 @@ class TextRenderer(BaseRenderer):
         }
         requested_alignment = alignment_map.get(align) if align else None
 
-        # 行高变大，或调用方显式要求了与主题不同的对齐时，才派生新样式
+        # ReportLab 在 JUSTIFY 下对行内图片的宽度计算有缺陷，会把后续文字/图片挤到页面外。
+        # 含行内媒体时强制左对齐（显式 center/right 仍保留）。
+        effective_alignment = (
+            requested_alignment
+            if requested_alignment is not None
+            else base_style.alignment
+        )
+        if effective_alignment == TA_JUSTIFY and (
+            "<img" in clean_text or "<a" in clean_text or not contains_cjk(clean_text)
+        ):
+            effective_alignment = TA_LEFT
+
+        # 行高变大，或对齐方式与主题不同，才派生新样式
         needs_new_style = (
             required_leading > base_style.leading
-            or (
-                requested_alignment is not None
-                and requested_alignment != base_style.alignment
-            )
+            or effective_alignment != base_style.alignment
         )
 
         if needs_new_style:
@@ -78,11 +103,7 @@ class TextRenderer(BaseRenderer):
                 name=f"DynamicBodyStyle_{id(clean_text)}_{align}",
                 parent=base_style,
                 leading=max(required_leading, base_style.leading),
-                alignment=(
-                    requested_alignment
-                    if requested_alignment is not None
-                    else base_style.alignment
-                ),
+                alignment=effective_alignment,
             )
         else:
             # 如果什么都不需要改，安全地复用全局单例
@@ -142,7 +163,7 @@ class TextRenderer(BaseRenderer):
             tag.replace_with(new_tag)
 
         # 白名单过滤
-        ALLOWED_TAGS = {'b', 'i', 'u', 'strike', 'sup', 'sub', 'font', 'a', 'br', 'strong', 'em'}
+        ALLOWED_TAGS = {'b', 'i', 'u', 'strike', 'sup', 'sub', 'super', 'font', 'a', 'br', 'strong', 'em'}
         for tag in soup.find_all(True):
             if tag.name not in ALLOWED_TAGS:
                 tag.unwrap()
@@ -157,6 +178,9 @@ class TextRenderer(BaseRenderer):
                     safe_attrs["href"] = href
                 if name:
                     safe_attrs["name"] = name
+                color = (tag.get("color") or "").strip()
+                if re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+                    safe_attrs["color"] = color
 
                 if safe_attrs:
                     tag.attrs = safe_attrs

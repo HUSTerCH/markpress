@@ -22,7 +22,7 @@ from .renders.table import TableRenderer
 from .renders.text import TextRenderer
 from .themes import StyleConfig
 from .utils.fonts_manager import resolve_and_register_font
-from .utils.utils import get_font_path, clear_temp_files, local_path_to_uri, APP_TMP
+from .utils.utils import get_font_path, clear_temp_files, local_path_to_uri, SCRIPT_FONT_MAP, FALLBACK_FONT, APP_TMP
 
 
 class _NullKatexRenderer:
@@ -150,6 +150,11 @@ class MarkPressEngine:
                 (f"{code_base}-Bold-Italic", f"{code_base}-Bold-Italic.ttf", "mono")
             ]
 
+            # 主题可以配置独立标题字体；未注册时 HeadingRenderer 会在 build 阶段报错
+            heading_base = self.config.fonts.heading
+            if heading_base not in (reg_base, bold_base):
+                fonts_to_load.append((heading_base, f"{heading_base}.ttf", "sans"))
+
             for logical_name, filename, font_type in fonts_to_load:
                 # 动态属性嗅探：如果用户配置了衬线体 (Serif)，强制修正兜底类型
                 # 保证即使断网降级，学术论文依然能用系统的宋体渲染
@@ -175,6 +180,18 @@ class MarkPressEngine:
                 italic=f"{self.config.fonts.code}-Italic",
                 boldItalic=f"{self.config.fonts.code}-Bold-Italic",
             )
+
+            if heading_base not in (reg_base, bold_base):
+                pdfmetrics.registerFontFamily(
+                    heading_base,
+                    normal=heading_base,
+                    bold=heading_base,
+                    italic=heading_base,
+                    boldItalic=heading_base,
+                )
+
+            # 复杂脚本（阿拉伯/希伯来/天城文/泰文等）使用随包附带的 Noto 字体
+            self._register_complex_scripts()
 
         except Exception as e:
             print(f"CRITICAL: Font pipeline completely failed - {e}", file=sys.stderr)
@@ -217,13 +234,34 @@ class MarkPressEngine:
         #     # 字体加载失败是不能容忍的，直接退出或者抛异常
         #     raise e
 
+    def _register_complex_scripts(self):
+        """注册内置 Noto 复杂脚本字体；缺失时静默跳过（不影响主字体）。"""
+        script_fonts = [FALLBACK_FONT] + [name for name, _ in SCRIPT_FONT_MAP]
+        for font_name in script_fonts:
+            filename = f"{font_name}-Regular.ttf"
+            try:
+                with get_font_path(filename) as font_path:
+                    if os.path.exists(str(font_path)):
+                        pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
+            except Exception as e:
+                print(f"[MarkPress] 复杂脚本字体 {filename} 不可用：{e}")
+
+    def _paint_page_background(self, canvas, doc):
+        """按主题 page.background_color 填充页面背景（默认白色时跳过）。"""
+        bg = self.config.page.background_color
+        if bg and bg.upper() != "#FFFFFF":
+            canvas.saveState()
+            canvas.setFillColor(colors.HexColor(bg))
+            canvas.rect(0, 0, doc.pagesize[0], doc.pagesize[1], stroke=0, fill=1)
+            canvas.restoreState()
+
     def _init_doc_template(self):
         # 解析页面大小
         ps_map = {
-            "A4": pagesizes.A4, "A3": pagesizes.A3,
-            "LETTER": pagesizes.LETTER, "LEGAL": pagesizes.LEGAL
+            "A4": pagesizes.A4, "A3": pagesizes.A3, "A5": pagesizes.A5,
+            "LETTER": pagesizes.LETTER, "LEGAL": pagesizes.LEGAL,
         }
-        page_size = ps_map.get(self.config.page.size, pagesizes.A4)
+        page_size = ps_map.get(str(self.config.page.size).upper(), pagesizes.A4)
         if self.config.page.orientation == "landscape":
             page_size = pagesizes.landscape(page_size)
 
@@ -235,7 +273,7 @@ class MarkPressEngine:
             topMargin=self.config.page.margin_top * mm,
             bottomMargin=self.config.page.margin_bottom * mm,
             title=self.config.meta.name,
-            author=self.config.meta.author
+            author=self.config.meta.author,
         )
 
         # 计算可用宽度
@@ -259,7 +297,11 @@ class MarkPressEngine:
             # 使用切片 [:] 传递副本，防止 build 过程修改了原列表状态，ReportLab 的 build 是比较重的操作
             if len(self.story) > 0 and self.story[-1] and isinstance(self.story[-1], Spacer):
                 self.story.pop()
-            self.doc.build(self.story[:])
+            self.doc.build(
+                self.story[:],
+                onFirstPage=self._paint_page_background,
+                onLaterPages=self._paint_page_background,
+            )
         except PermissionError:
             print(f"[Warn] Auto-save failed: File '{self.filename}' is open in another program.")
         except Exception as e:
@@ -363,8 +405,8 @@ class MarkPressEngine:
                 continue
             self.current_story.append(flowable)
 
-    def add_heading(self, text: str, level: int):
-        flowables = self.heading_renderer.render(text, level)
+    def add_heading(self, text: str, level: int, align: str = None):
+        flowables = self.heading_renderer.render(text, level, align=align)
         self._extend_story(flowables)
         self.try_trigger_autosave()
 
@@ -505,7 +547,11 @@ class MarkPressEngine:
         if len(self.story) > 0 and self.story[-1] and isinstance(self.story[-1], Spacer):
             self.story.pop()
         try:
-            self.doc.build(self.story)  # 根 story
+            self.doc.build(
+                self.story,
+                onFirstPage=self._paint_page_background,
+                onLaterPages=self._paint_page_background,
+            )  # 根 story
             clear_temp_files()
         except Exception as e:
             clear_temp_files()

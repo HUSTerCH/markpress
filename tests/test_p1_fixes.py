@@ -92,10 +92,10 @@ class TableSplitTests(unittest.TestCase):
         table = next(f for f in flowables if hasattr(f, "splitInRow"))
         self.assertEqual(table.splitInRow, 1)
 
-    def test_split_in_row_disabled_with_spans(self):
+    def test_split_in_row_enabled_with_spans(self):
         flowables = self._render_table([((0, 0), (1, 0))])
         table = next(f for f in flowables if hasattr(f, "splitInRow"))
-        self.assertEqual(table.splitInRow, 0)
+        self.assertEqual(table.splitInRow, 1)
 
 
 class HtmlTableParserTests(unittest.TestCase):

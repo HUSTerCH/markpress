@@ -143,6 +143,198 @@ def get_raw_text(tokens: list) -> str:
     return res
 
 
+_CJK_RE = re.compile(r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]')
+
+# 复杂脚本：主字体（HarmonySC）不含这些字形，需要按脚本切换字体
+SCRIPT_FONT_MAP = (
+    ("NotoSansEthiopic", re.compile(r'[\u1200-\u137f]')),
+    ("NotoSansArmenian", re.compile(r'[\u0530-\u058f]')),
+    ("NotoSansGeorgian", re.compile(r'[\u10a0-\u10ff\u2d00-\u2d2f]')),
+    ("NotoSansCanadianAboriginal", re.compile(r'[\u1400-\u167f\u18b0-\u18ff]')),
+    ("NotoSansCherokee", re.compile(r'[\u13a0-\u13ff\uab70-\uabbf]')),
+    ("NotoSansArabic", re.compile(r'[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]')),
+    ("NotoSansHebrew", re.compile(r'[\u0590-\u05ff\ufb1d-\ufb4f]')),
+    ("NotoSansDevanagari", re.compile(r'[\u0900-\u097f\ua8e0-\ua8ff]')),
+    ("NotoSansBengali", re.compile(r'[\u0980-\u09ff]')),
+    ("NotoSansGurmukhi", re.compile(r'[\u0a00-\u0a7f]')),
+    ("NotoSansGujarati", re.compile(r'[\u0a80-\u0aff]')),
+    ("NotoSansOriya", re.compile(r'[\u0b00-\u0b7f]')),
+    ("NotoSansTamil", re.compile(r'[\u0b80-\u0bff]')),
+    ("NotoSansTelugu", re.compile(r'[\u0c00-\u0c7f]')),
+    ("NotoSansKannada", re.compile(r'[\u0c80-\u0cff]')),
+    ("NotoSansMalayalam", re.compile(r'[\u0d00-\u0d7f]')),
+    ("NotoSansSinhala", re.compile(r'[\u0d80-\u0dff]')),
+    ("NotoSansThai", re.compile(r'[\u0e00-\u0e7f]')),
+    ("NotoSansLao", re.compile(r'[\u0e80-\u0eff]')),
+    ("NotoSansMyanmar", re.compile(r'[\u1000-\u109f\uaa60-\uaa7f]')),
+    ("NotoSansKhmer", re.compile(r'[\u1780-\u17ff\u19e0-\u19ff]')),
+    ("NotoSansTibetan", re.compile(r'[\u0f00-\u0fff]')),
+)
+_RTL_RE = re.compile(r'[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]')
+
+
+def detect_script(text: str):
+    """返回文本主要使用的复杂脚本字体名；没有则返回 None。"""
+    if not text:
+        return None
+    for font_name, pattern in SCRIPT_FONT_MAP:
+        if pattern.search(text):
+            return font_name
+    return None
+
+
+def contains_rtl(text: str) -> bool:
+    return bool(_RTL_RE.search(text or ""))
+
+
+def needs_shaping(text: str) -> bool:
+    """文本是否含复杂脚本或主字体缺失的字形。"""
+    if not text:
+        return False
+    if contains_rtl(text) or detect_script(text):
+        return True
+    for ch in text:
+        if ord(ch) > 0x00FF and not ch.isspace() and not font_has_char("HarmonySC", ch):
+            return True
+    return False
+
+
+def _apply_bidi(text: str) -> str:
+    """RTL 文本按 bidi 算法重排到视觉顺序（ReportLab 不做 bidi）。"""
+    try:
+        from bidi.algorithm import get_display
+        return get_display(text)
+    except Exception:
+        return text
+
+
+def _reshape_arabic(text: str) -> str:
+    try:
+        import arabic_reshaper
+        return arabic_reshaper.reshape(text)
+    except Exception:
+        return text
+
+
+# 兜底字体：主字体缺失字形时逐字符回退（覆盖扩展拉丁/西里尔等）
+FALLBACK_FONT = "NotoSans"
+
+_CMAP_CACHE = {}
+
+
+def _font_cmap(font_name: str):
+    cached = _CMAP_CACHE.get(font_name)
+    if cached is not None:
+        return cached
+    cmap = set()
+    try:
+        from fontTools.ttLib import TTFont
+        from .fonts_manager import FONT_ASSET_DIR
+        candidates = [
+            FONT_ASSET_DIR / f"{font_name}.ttf",
+            FONT_ASSET_DIR / f"{font_name}-Regular.ttf",
+        ]
+        for path in candidates:
+            if path.exists():
+                cmap = set(TTFont(str(path)).getBestCmap())
+                break
+    except Exception:
+        cmap = set()
+    _CMAP_CACHE[font_name] = cmap
+    return cmap
+
+
+def font_has_char(font_name: str, ch: str) -> bool:
+    cmap = _font_cmap(font_name)
+    return (not cmap) or (ord(ch) in cmap)
+
+
+def _script_for_char(ch: str):
+    for font_name, pattern in SCRIPT_FONT_MAP:
+        if pattern.match(ch):
+            return font_name
+    # 主字体没有该字形时回退到 NotoSans（扩展拉丁/西里尔/高加索字母等）
+    if not ch.isascii() and not ch.isspace() and not font_has_char("HarmonySC", ch):
+        if font_has_char(FALLBACK_FONT, ch):
+            return FALLBACK_FONT
+    return None
+
+
+def shape_text_for_pdf(plain_text: str, script: str, rtl: bool) -> str:
+    """纯文本 -> 适合 ReportLab 绘制的顺序与字形（不处理字体切换）。"""
+    if not plain_text:
+        return plain_text
+    if script == "NotoSansArabic":
+        plain_text = _reshape_arabic(plain_text)
+    if rtl:
+        plain_text = _apply_bidi(plain_text)
+    return plain_text
+
+
+def _shape_plain_run(text: str) -> str:
+    """整形/重排一段不含标签的纯文本，并按脚本包裹 <font face>。"""
+    if not text:
+        return text
+    if detect_script(text) == "NotoSansArabic":
+        text = _reshape_arabic(text)
+    if contains_rtl(text):
+        text = _apply_bidi(text)
+
+    runs = []
+    current_font = None
+    buffer = []
+
+    def flush():
+        if not buffer:
+            return
+        chunk = "".join(buffer)
+        if current_font:
+            runs.append(f'<font face="{current_font}">{chunk}</font>')
+        else:
+            runs.append(chunk)
+        buffer.clear()
+
+    for ch in text:
+        font = _script_for_char(ch)
+        if font != current_font:
+            flush()
+            current_font = font
+        buffer.append(ch)
+    flush()
+    return "".join(runs)
+
+
+_TAG_SPLIT_RE = re.compile(r'(<[^>]+>)')
+
+
+def shape_mixed_text(text: str) -> str:
+    """
+    把含复杂脚本的文本转换为 ReportLab XML：
+    - 只处理标签外的纯文本（避免反转 <a>/<font> 等标签本身）
+    - 每个文本片段内做阿拉伯整形 + bidi 重排
+    - 连续的同脚本片段包上 <font face="...">，与中英片段混排
+    """
+    if not text:
+        return text
+    if not needs_shaping(text):
+        return text
+
+    parts = _TAG_SPLIT_RE.split(text)
+    out = []
+    for part in parts:
+        if not part:
+            continue
+        if part.startswith("<") and part.endswith(">"):
+            out.append(part)
+        else:
+            out.append(_shape_plain_run(part))
+    return "".join(out)
+
+def contains_cjk(text: str) -> bool:
+    """是否包含 CJK（汉字/假名/谚文）字符。"""
+    return bool(_CJK_RE.search(text or ""))
+
+
 def slugify(text: str) -> str:
     """
     1:1 完美复刻 GitHub 风格的锚点 ID 生成算法

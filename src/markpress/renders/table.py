@@ -13,6 +13,8 @@ class TableRenderer(BaseRenderer):
     """Markdown 表格渲染器，将解析后的表格数据转为 ReportLab Table"""
 
     ALIGN_MAP = {"left": TA_LEFT, "center": TA_CENTER, "right": TA_RIGHT}
+    # 超过该列数的表格通常来自畸形 HTML（例如一行 2027 个 td），按文本段落降级渲染
+    MAX_TABLE_COLS = 50
 
     def __init__(self, config, stylesheet):
         super().__init__(config, stylesheet)
@@ -68,6 +70,22 @@ class TableRenderer(BaseRenderer):
         if num_cols == 0:
             return []
 
+        if num_cols > self.MAX_TABLE_COLS:
+            return self._render_as_text(header, body)
+
+        # 畸形 HTML 可能把整章文本吞进少数单元格，形成“巨型表格 + 大量空网格”。
+        # 这类表格按文本段落降级，既保留内容，也避免整页只有空表格线。
+        all_rows = ([header] if header else []) + body
+        total_cells = sum(len(r) for r in all_rows)
+        if total_cells:
+            max_cell = max((len(c) for r in all_rows for c in r), default=0)
+            total_text = sum(len(c) for r in all_rows for c in r)
+            empty_cells = sum(1 for r in all_rows for c in r if not c.strip())
+            if max_cell > 4000 or (
+                total_text > 20000 and total_cells > 50 and empty_cells / total_cells > 0.5
+            ):
+                return self._render_as_text(header, body)
+
         # 等宽分配列宽；padding 必须跟着列宽动态收缩，否则窄列会出现负 availWidth。
         col_width = avail_width / num_cols
         col_widths = [col_width] * num_cols
@@ -96,13 +114,13 @@ class TableRenderer(BaseRenderer):
         if not table_data:
             return []
 
-        # ReportLab 的 splitInRow 不支持跨行 SPAN，遇到合并单元格时退回按行拆分
+        # splitInRow 允许超高的行/单元格跨页拆分；rowspan 表格也已验证可拆分
         t = Table(
             table_data,
             colWidths=col_widths,
             repeatRows=1 if header else 0,
             splitByRow=1,
-            splitInRow=0 if spans else 1,
+            splitInRow=1,
             longTableOptimize=1,
             hAlign='LEFT',
         )
@@ -138,13 +156,32 @@ class TableRenderer(BaseRenderer):
                 bg = row_even if (row_idx - data_start) % 2 == 0 else row_odd
             style_cmds.append(('BACKGROUND', (0, row_idx), (-1, row_idx), bg))
 
-        # 处理单元格合并 (colspan)
+        # 处理单元格合并 (colspan / rowspan)，并夹紧到表格边界内
         for (col_start, row_start), (col_end, row_end) in spans:
-            style_cmds.append(('SPAN', (col_start, row_start), (col_end, row_end)))
+            c0 = max(0, min(col_start, num_cols - 1))
+            c1 = max(0, min(col_end, num_cols - 1))
+            r0 = max(0, min(row_start, total_rows - 1))
+            r1 = max(0, min(row_end, total_rows - 1))
+            if c1 >= c0 and r1 >= r0:
+                style_cmds.append(('SPAN', (c0, r0), (c1, r1)))
 
         t.setStyle(TableStyle(style_cmds))
 
         return [Spacer(1, 2 * mm), t, Spacer(1, 4 * mm)]
+
+    def _render_as_text(self, header: List[str], body: List[List[str]]) -> List[Flowable]:
+        """超宽/畸形表格降级：逐行拼接非空单元格，避免负列宽崩溃。"""
+        flowables: List[Flowable] = [Spacer(1, 2 * mm)]
+        if header:
+            cells = [c for c in header if c and c.strip()]
+            if cells:
+                flowables.append(Paragraph(" | ".join(cells), self.styles["Table_Header"]))
+        for row in body:
+            cells = [c for c in row if c and c.strip()]
+            if cells:
+                flowables.append(Paragraph(" | ".join(cells), self.styles["Table_Cell"]))
+        flowables.append(Spacer(1, 4 * mm))
+        return flowables
 
     @staticmethod
     def _horizontal_padding(col_width: float) -> tuple[float, float]:

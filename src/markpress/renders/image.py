@@ -51,9 +51,16 @@ class ImageRenderer(BaseRenderer):
                 print(f"警告: 无法下载图片: {image_path}")
                 return []
             image_path = local_path
+        if not image_path:
+            # 源 markdown 中存在无 src 的 <img/>（OCR 数据集常见），静默跳过
+            return []
         if not os.path.exists(image_path):
             print(f"警告: 图片文件不存在或无法访问: {image_path}")
-            return [Paragraph(f"<b><font color='red'>加载图片{alt_text}失败</font></b>", self.styles["Body_Text"])]
+            if not alt_text:
+                return []
+            # 仅当有 alt 文本时输出灰色占位，避免无意义的空占位
+            alt = alt_text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            return [Paragraph(f"<font color='#999999' size='-1'>［图片无法加载：{alt}］</font>", self.styles["Body_Text"])]
         try:
             img = Image(image_path)
             # 获取原始尺寸

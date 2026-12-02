@@ -7,11 +7,21 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_RIGHT, TA_JUSTIFY
 
 from .base import BaseRenderer
-from ..utils.utils import strip_invalid_reportlab_img_tags, scale_oversized_inline_imgs
+from ..utils.utils import (
+    detect_script,
+    needs_shaping,
+    shape_mixed_text,
+    strip_invalid_reportlab_img_tags,
+    scale_oversized_inline_imgs,
+)
 
 
 class HeadingRenderer(BaseRenderer):
-    def render(self, text: str, level: int = 1, **kwargs):
+    ALIGN_MAP = {'LEFT': TA_LEFT, 'CENTER': TA_CENTER, 'RIGHT': TA_RIGHT, 'JUSTIFY': TA_JUSTIFY}
+
+    def render(self, text: str, level: int = 1, align: str = None, **kwargs):
+        if needs_shaping(text):
+            text = shape_mixed_text(text)
         text = self._sanitize_heading_xml(text)
         if not text.strip():
             return []
@@ -25,24 +35,34 @@ class HeadingRenderer(BaseRenderer):
         # 动态生成/获取 ReportLab 样式
         style_name = f"Heading_{level}"
         if style_name not in self.styles:
-            # 映射对齐字符串到 ReportLab 常量
-            align_map = {'LEFT': TA_LEFT, 'CENTER': TA_CENTER, 'RIGHT': TA_RIGHT, 'JUSTIFY': TA_JUSTIFY}
-
             ps = ParagraphStyle(
                 name=style_name,
                 fontName=self.config.fonts.heading,
                 fontSize=h_style_conf.font_size,
                 leading=h_style_conf.leading,
                 textColor=colors.HexColor(h_style_conf.color),
-                alignment=align_map.get(h_style_conf.align, TA_LEFT),
+                alignment=self.ALIGN_MAP.get(h_style_conf.align, TA_LEFT),
                 spaceBefore=h_style_conf.space_before,
                 spaceAfter=h_style_conf.space_after,
                 keepWithNext=False
             )
             self.styles.add(ps)
 
+        style = self.styles[style_name]
+        if align:
+            align_enum = self.ALIGN_MAP.get(str(align).upper())
+            if align_enum is not None and align_enum != style.alignment:
+                derived_name = f"Heading_{level}_{str(align).upper()}"
+                if derived_name not in self.styles:
+                    self.styles.add(ParagraphStyle(
+                        name=derived_name,
+                        parent=style,
+                        alignment=align_enum,
+                    ))
+                style = self.styles[derived_name]
+
         # 返回组件
-        return [Paragraph(text, self.styles[style_name])]
+        return [Paragraph(text, style)]
 
     def _sanitize_heading_xml(self, text: str) -> str:
         if not text:
@@ -74,6 +94,9 @@ class HeadingRenderer(BaseRenderer):
                     safe_attrs["href"] = href
                 if name:
                     safe_attrs["name"] = name
+                color = (tag.get("color") or "").strip()
+                if re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+                    safe_attrs["color"] = color
 
                 if safe_attrs:
                     tag.attrs = safe_attrs

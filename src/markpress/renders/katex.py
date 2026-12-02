@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Any, List
 import os
@@ -33,13 +34,17 @@ class KatexRenderer(BaseRenderer):
         self.browser = None
         self.page = None
         self.svg_page = None
+        # 公式渲染缓存：同一 LaTeX 只渲染一次（教材中重复率可达 50%+）
+        self._formula_cache = {}
         self._init_browser()
 
     def _init_browser(self):
         print("Initializing KaTeX Rendering Engine (Playwright)...")
         self.playwright = sync_playwright().start()
 
-        browser_channels = ["chrome", "msedge", None]
+        # 优先使用 Playwright 自带的 Chromium（版本可控、并发启动更稳定），
+        # 未安装时再回退到系统 Chrome / Edge，最后走自动安装。
+        browser_channels = [None, "chrome", "msedge"]
 
         self.browser = None
 
@@ -172,16 +177,103 @@ class KatexRenderer(BaseRenderer):
         #     print(f"CRITICAL: KaTeX JS failed to load. Path: {self.js_path}")
         #     raise e
 
+    def preload_formulas(self, items, batch_size: int = 60):
+        """批量预热公式渲染：一次 JS 渲染 + 单次截图 + 本地切图。
+
+        items: 可迭代的 (latex, is_block) 元组。已缓存/已渲染的会被跳过。
+        失败时静默降级——后续 render_image 会走单条路径。
+        """
+        from PIL import Image as PILImage
+        import io as _io
+
+        pending = [(l, bool(b)) for l, b in items if (l, bool(b)) not in self._formula_cache]
+        if not pending:
+            return 0
+        # 去重保序
+        seen = set()
+        unique = []
+        for item in pending:
+            if item in seen:
+                continue
+            seen.add(item)
+            unique.append(item)
+
+        done = 0
+        page = self.page
+        for start in range(0, len(unique), batch_size):
+            batch = unique[start:start + batch_size]
+            try:
+                page.evaluate(
+                    """(items) => {
+                        const host = document.getElementById('container');
+                        host.innerHTML = '';
+                        host.style.display = 'block';
+                        host.innerHTML = items.map(([tex, block]) =>
+                            '<div class="__k" style="display:block;padding:1px">' +
+                            katex.renderToString(tex, {displayMode: block, throwOnError: false}) +
+                            '</div>').join('');
+                    }""",
+                    [[tex, block] for tex, block in batch],
+                )
+                rects = page.evaluate(
+                    """() => {
+                        const host = document.getElementById('container').getBoundingClientRect();
+                        const els = Array.from(document.querySelectorAll('.__k')).map(el => {
+                            const r = el.getBoundingClientRect();
+                            return [r.x - host.x, r.y - host.y, r.width, r.height];
+                        });
+                        return {host: [host.x, host.y, host.width, host.height], rects: els};
+                    }"""
+                )
+                hx, hy, hw, hh = rects["host"]
+                if hw <= 0 or hh <= 0:
+                    continue
+                shot = page.screenshot(
+                    clip={"x": hx, "y": hy, "width": hw, "height": hh},
+                    type="png",
+                )
+                sheet = PILImage.open(_io.BytesIO(shot)).convert("RGBA")
+                scale = sheet.width / hw if hw else PX_TO_PT
+                for (tex, block), r in zip(batch, rects["rects"]):
+                    x, y, w, h = r
+                    if w <= 0 or h <= 0:
+                        continue
+                    box = (int(x * scale), int(y * scale),
+                           int((x + w) * scale), int((y + h) * scale))
+                    crop = sheet.crop(box)
+                    buf = _io.BytesIO()
+                    crop.save(buf, format="PNG")
+                    # 留出与单条渲染一致的 1px padding 语义
+                    self._formula_cache[(tex, block)] = (
+                        buf.getvalue(), w * PX_TO_PT, h * PX_TO_PT
+                    )
+                    done += 1
+                page.evaluate("document.getElementById('container').innerHTML = ''")
+            except Exception as e:
+                print(f"[Warn] KaTeX 批量预热失败，回退单条渲染：{e}")
+        return done
+
     def render_image(self, latex: str, is_block: bool = False):
-        """
-        调用 JS 渲染 LaTeX，并截图
-        """
+        """调用 JS 渲染 LaTeX，并截图（带缓存）。"""
+        key = (latex, bool(is_block))
+        cached = self._formula_cache.get(key)
+        if cached is not None:
+            return cached
+        result = self._render_image_uncached(latex, is_block)
+        # 只缓存成功结果
+        if result[0]:
+            self._formula_cache[key] = result
+        return result
+
+    def _render_image_uncached(self, latex: str, is_block: bool = False):
         try:
             # 准备 JS 代码
             # throwOnError: false 防止 JS 报错导致程序崩
             display_mode = "true" if is_block else "false"
+            # 用 JSON 字符串字面量传递 LaTeX：反引号 / ${ 不会再破坏 JS 模板字符串
+            latex_literal = json.dumps(latex)
             js_script = f"""
-                katex.render(String.raw`{latex}`, document.getElementById('container'), {{
+                katex.render({latex_literal}, document.getElementById('container'), {{
                     displayMode: {display_mode},
                     throwOnError: false
                 }});

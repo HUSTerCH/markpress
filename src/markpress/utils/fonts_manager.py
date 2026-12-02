@@ -100,6 +100,10 @@ FONT_FAMILIES = {
 # 家族污染黑名单：只要下载失败过一次，整个家族都会被打入冷宫
 FAILED_FAMILIES = set()
 
+# 内置字体资源目录（源码运行与 wheel 安装都适用）
+from pathlib import Path as _Path
+FONT_ASSET_DIR = _Path(__file__).resolve().parent.parent / "assets" / "fonts"
+
 
 def get_family_name(font_filename: str) -> str:
     """根据文件名溯源其所属的家族"""
