@@ -7,7 +7,13 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Flowable, Paragraph, Spacer, Table, TableStyle
 
 from .base import BaseRenderer
-from ..utils.utils import needs_shaping, shape_mixed_text
+import emoji
+
+from ..utils.utils import (
+    needs_shaping,
+    replace_to_local_twemoji,
+    shape_mixed_text,
+)
 
 
 class TableRenderer(BaseRenderer):
@@ -95,7 +101,11 @@ class TableRenderer(BaseRenderer):
 
         # 单元格内的复杂脚本 / 缺失字形（数学符号、阿拉伯文等）需要整形与字体切换
         def _shape_cell(text: str) -> str:
-            if text and needs_shaping(text):
+            if not text:
+                return text
+            # 先做 emoji -> 本地 twemoji 图片替换（表格路径此前漏了这一步）
+            text = emoji.replace_emoji(text, replace=replace_to_local_twemoji)
+            if needs_shaping(text):
                 return shape_mixed_text(text)
             return text
 
