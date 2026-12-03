@@ -175,8 +175,26 @@ class ListRenderer(BaseRenderer):
                     alignment=TA_RIGHT if rtl else final_style.alignment,
                 )
 
+            # 超高列表项保护：多个行内图片叠加 + 列表缩进会让单段超过页面框，
+            # ReportLab 无法拆分列表项内的段落，会直接 LayoutError 整篇失败。
+            # 估算：图片总高 + 文字行数 * 行距，超过安全高度时退化为纯文本。
+            if has_inline_media:
+                img_heights_all = [float(h) for h in re.findall(r'height="([\d\.]+)"', raw_text)]
+                text_len = len(re.sub(r"<[^>]+>", "", raw_text))
+                est_lines = max(1, -(-text_len // 40))  # 粗略：每行 40 字符
+                est_height = sum(img_heights_all) + est_lines * final_style.leading
+                # A4 页面框高 688pt；列表再缩进会减少可用宽度，留 15% 余量
+                if est_height > 688 * 0.85:
+                    stripped = re.sub(r"<img\b[^>]*>", "", raw_text).strip()
+                    if stripped:
+                        raw_text = stripped
+                    else:
+                        alt_texts = re.findall(r'alt="([^"]*)"', raw_text)
+                        raw_text = " ".join(a for a in alt_texts if a) or "（图片）"
+                    has_inline_media = False
+
             # 内容 (带图时改走更稳的 SmartInlineImgParagraph)
-            paragraph_cls = SmartInlineImgParagraph if "<img" in raw_text else SafeCJKParagraph
+            paragraph_cls = SmartInlineImgParagraph if has_inline_media else SafeCJKParagraph
             item_text = raw_text if raw_text.strip() else " "
             item_content = [paragraph_cls(item_text, final_style)]
             # print(item_content)
