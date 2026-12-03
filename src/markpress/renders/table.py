@@ -7,6 +7,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Flowable, Paragraph, Spacer, Table, TableStyle
 
 from .base import BaseRenderer
+from ..utils.utils import needs_shaping, shape_mixed_text
 
 
 class TableRenderer(BaseRenderer):
@@ -92,6 +93,15 @@ class TableRenderer(BaseRenderer):
         left_padding, right_padding = self._horizontal_padding(col_width)
         top_padding, bottom_padding = self._vertical_padding(col_width)
 
+        # 单元格内的复杂脚本 / 缺失字形（数学符号、阿拉伯文等）需要整形与字体切换
+        def _shape_cell(text: str) -> str:
+            if text and needs_shaping(text):
+                return shape_mixed_text(text)
+            return text
+
+        header = [_shape_cell(c) for c in header]
+        body = [[_shape_cell(c) for c in row] for row in body]
+
         # 构建 Paragraph 矩阵
         table_data = []
 
@@ -171,6 +181,8 @@ class TableRenderer(BaseRenderer):
 
     def _render_as_text(self, header: List[str], body: List[List[str]]) -> List[Flowable]:
         """超宽/畸形表格降级：逐行拼接非空单元格，避免负列宽崩溃。"""
+        header = [shape_mixed_text(c) if c and needs_shaping(c) else c for c in header]
+        body = [[shape_mixed_text(c) if c and needs_shaping(c) else c for c in row] for row in body]
         flowables: List[Flowable] = [Spacer(1, 2 * mm)]
         if header:
             cells = [c for c in header if c and c.strip()]

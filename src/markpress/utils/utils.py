@@ -188,6 +188,8 @@ SCRIPT_FONT_MAP = (
     ("NotoSansTifinagh", re.compile(r'[\u2d30-\u2d7f]')),
     ("NotoSansKaithi", re.compile(r'[\U00011080-\U000110cf]')),
     ("NotoSansKR", re.compile(r'[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]')),
+    ("NotoSansMath", re.compile(r'[\u2190-\u21ff\u2200-\u22ff\u27c0-\u27ef\u2980-\u29ff]')),
+    ("NotoSansSymbols2", re.compile(r'[\u2300-\u23ff\u25a0-\u25ff\u2600-\u26ff\u2700-\u27bf\u2b00-\u2bff]')),
 )
 _RTL_RE = re.compile(r'[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]')
 

@@ -893,9 +893,8 @@ def strip_html_comments(raw_html: str) -> str:
 
 
 def normalize_html_entities(html: str) -> str:
-    """反转义 HTML 实体（含双重转义），但保留 XML 必需的 & < > 转义。"""
+    """反转义 HTML 实体（含双重转义），只保护 & 以免二次转义，保留 < > 作为标记。"""
     import html as _html
-    # 迭代反转义直到不再变化（处理 &amp;nbsp; 这类双重转义）
     prev = None
     text = html
     for _ in range(4):
@@ -903,11 +902,8 @@ def normalize_html_entities(html: str) -> str:
             break
         prev = text
         text = _html.unescape(text)
-    # 先保护三个 XML 必需字符，再还原它们的实体形式
-    text = text.replace('&', '\x00AMP\x00').replace('<', '\x00LT\x00').replace('>', '\x00GT\x00')
-    return (text.replace('\x00AMP\x00', '&amp;')
-                .replace('\x00LT\x00', '&lt;')
-                .replace('\x00GT\x00', '&gt;'))
+    # 注意：HTML 里的 < > 是标记，不能转义；只有裸 & 需要还原为 &amp;
+    return text.replace('&', '&amp;')
 
 
 def _parse_block_html(writer, raw_html: str, base_dir: str = ".", image_root: str = None):

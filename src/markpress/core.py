@@ -238,13 +238,14 @@ class MarkPressEngine:
         """注册内置 Noto 复杂脚本字体；缺失时静默跳过（不影响主字体）。"""
         script_fonts = [FALLBACK_FONT] + [name for name, _ in SCRIPT_FONT_MAP]
         for font_name in script_fonts:
-            filename = f"{font_name}-Regular.ttf"
-            try:
-                with get_font_path(filename) as font_path:
-                    if os.path.exists(str(font_path)):
-                        pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
-            except Exception as e:
-                print(f"[MarkPress] 复杂脚本字体 {filename} 不可用：{e}")
+            for filename in (f"{font_name}-Regular.ttf", f"{font_name}.ttf"):
+                try:
+                    with get_font_path(filename) as font_path:
+                        if os.path.exists(str(font_path)):
+                            pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
+                            break
+                except Exception:
+                    continue
 
     def _paint_page_background(self, canvas, doc):
         """按主题 page.background_color 填充页面背景（默认白色时跳过）。"""
